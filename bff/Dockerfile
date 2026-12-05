@@ -9,10 +9,10 @@ RUN --mount=type=cache,target=/var/cache/apk \
 # ------- assembly ---------------
 FROM git-base AS assembly
 
-ARG DOMAIN
-ARG APP_LANG
-ARG BUILD_FILE
-ARG EXT
+ARG DOMAIN=bff
+ARG APP_LANG=java
+ARG BUILD_FILE=build.gradle
+ARG EXT=java
 
 ENV BUILD_FILE=${BUILD_FILE}
 
@@ -55,28 +55,16 @@ WORKDIR /app/${APP_LANG}/src/main
 
 RUN cp -R ${DOMAIN_DIR}/resources .
 
-# ---------- Gradle distribution ----------
-# Reuse Gradle from the official image so we don't hardcode a version/URL
-FROM gradle:8-jdk21 AS gradle-dist
+# -------- build ----------------
+FROM gradle:8-jdk21 AS build
 
-# -------- build (GraalVM native image) ----------------
-FROM ghcr.io/graalvm/native-image-community:21 AS build
-
-ARG APP_LANG
+ARG APP_LANG=java
 ENV APP_LANG=${APP_LANG}
-
-# Gradle's start script needs xargs (findutils); harmless if already present
-RUN microdnf install -y findutils && microdnf clean all
-
-COPY --from=gradle-dist /opt/gradle /opt/gradle
-ENV GRADLE_HOME=/opt/gradle
-ENV GRADLE_USER_HOME=/root/.gradle
-ENV PATH="${GRADLE_HOME}/bin:${PATH}"
 
 WORKDIR /app
 COPY --from=assembly /app/build ./
 
-RUN --mount=type=cache,target=/root/.gradle,sharing=locked \
+RUN --mount=type=cache,target=/home/gradle/.gradle \
     gradle --no-daemon dependencies > /dev/null
 
 COPY ${APP_LANG}/ .
@@ -84,13 +72,11 @@ COPY ${APP_LANG}/ .
 COPY --from=assembly /app/${APP_LANG} .
 
 # Remove -x test to run spring test
-# Output binary: /app/build/native/nativeCompile/aql
-RUN --mount=type=cache,target=/root/.gradle,sharing=locked \
-    gradle --no-daemon nativeCompile -x test
+RUN --mount=type=cache,target=/home/gradle/.gradle \
+    gradle --no-daemon bootJar -x test
 
-# ---------- Native runtime ----------
-# No JRE needed. Binary is dynamically linked against glibc, so use a glibc base.
-FROM debian:bookworm-slim AS runtime
+# ---------- Java runtime ----------
+FROM eclipse-temurin:21-jre AS runtime
 WORKDIR /app
-COPY --from=build /app/build/native/nativeCompile/aql ./aql
-ENTRYPOINT ["./aql"]
+COPY --from=build /app/build/libs/aql.jar aql.jar
+ENTRYPOINT ["java", "-jar", "aql.jar"]
